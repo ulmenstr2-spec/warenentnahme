@@ -451,14 +451,64 @@ const Icon = ({name, size=18, color='currentColor', strokeWidth=1.5, style={}}) 
 };
 
 // ── CONSTANTS
-// Das Jahr, fuer das alle amtlichen Werte in dieser Datei gelten:
-// Sachbezugswerte, BMF-Pauschbetraege und der Freibetrag nach § 8 Abs. 3
-// EStG. Das BMF setzt sie jaehrlich neu fest. Beim naechsten Update wird
-// diese Zahl hochgezaehlt und die Werte darunter ersetzt — die Jahreszahl
-// steht sonst nirgends mehr fest im Text, sondern kommt von hier.
-// Solange sie nicht stimmt, warnt JahrHinweis den Nutzer.
-const WERTE_JAHR = 2026;
-const SB = { frueh:2.37, mittag:4.57, abend:4.57 }; // Sachbezugswerte 2026
+//
+// Die amtlichen Werte standen bis zum 27.12.2026 als ein Satz fuer ein
+// einziges Jahr hier (WERTE_JAHR), und JahrHinweis warnte, sobald das
+// Kalenderjahr darueber hinauslief. Das trug, solange die App ein Jahr
+// alt war. Mit dem zweiten Jahreswechsel traegt es nicht mehr: ein im
+// Januar nachgetragenes Dezember-Essen bekaeme den neuen Wert, und ein
+// Bericht ueber den Jahreswechsel rechnete beide Haelften mit demselben.
+//
+// Deshalb jetzt Tabellen je Kalenderjahr und eine Abfrage, die das Jahr
+// aus dem Datum des Eintrags nimmt.
+
+// ── AMTLICHE WERTE JE KALENDERJAHR ─────────────────────────
+//
+// Sachbezugswerte fuer Mahlzeiten nach § 2 SvEV, Tageswerte je Person.
+// Massgeblich ist das Jahr der Mahlzeit, nicht das Jahr, in dem sie
+// erfasst wird: ein im Januar nachgetragenes Dezember-Essen behaelt den
+// Wert des Vorjahres.
+//
+//   2027: 17. Verordnung zur Aenderung der SvEV, Bundesrat 16.10.2026.
+//         Monatswerte 73 / 141 / 141 EUR, Tageswert ist ein Dreissigstel,
+//         kaufmaennisch auf zwei Stellen gerundet (§ 2 Abs. 6 SvEV).
+//   2026: 16. Aenderungsverordnung.
+//
+// Ein Jahr, das hier fehlt, wird NICHT auf das Vorjahr zurueckgefuehrt.
+// Ein stillschweigend falscher Wert in einer Lohnabrechnung ist teurer
+// als eine Erfassung, die anhaelt und nachfragt.
+const SACHBEZUGSWERTE = {
+  2026: { frueh:2.37, mittag:4.57, abend:4.57 },
+  2027: { frueh:2.43, mittag:4.70, abend:4.70 },
+};
+
+// Jahr aus einem Datum der Form YYYY-MM-DD.
+//
+// Bewusst ueber den String und nicht ueber new Date(): new Date('2027-01-01')
+// legt UTC-Mitternacht an, und getFullYear() liefert in einer Zeitzone
+// westlich von Greenwich dann 2026. Genau der Tag, an dem die neuen Werte
+// gelten, waere damit der einzige, der sie nicht bekommt.
+const jahrAusDatum = datum => {
+  const m = /^(\d{4})-\d{2}-\d{2}/.exec(String(datum||''));
+  return m ? parseInt(m[1],10) : null;
+};
+
+// Der Sachbezugswert einer Mahlzeit, oder null wenn das Jahr fehlt.
+const getSachbezugswert = (datum, mahlzeit) => {
+  const jahr = jahrAusDatum(datum);
+  const tab  = jahr!==null ? SACHBEZUGSWERTE[jahr] : null;
+  if(!tab) return null;
+  const wert = tab[mahlzeit];
+  return typeof wert==='number' ? wert : null;
+};
+
+// Sind fuer dieses Jahr Sachbezugswerte hinterlegt?
+const sachbezugJahrBekannt = jahr => !!SACHBEZUGSWERTE[jahr];
+
+// Das jeweils neueste Jahr mit Werten — nur fuer Anzeigen, die sich auf
+// kein konkretes Datum beziehen (Preisliste im Setup).
+const SB_NEUESTES_JAHR = Math.max(...Object.keys(SACHBEZUGSWERTE).map(Number));
+
 // USt-Satz für Mahlzeiten: ab 01.01.2026 gilt 7% (Steueränderungsgesetz 2025)
 const mealUstSatz=datum=>(datum||'')>='2026-01-01'?7:19;
 
@@ -1774,7 +1824,12 @@ function App(){
     if(!pruefeSchreibrecht())return;
     const ex=meals.find(m=>m.datum===cd&&m.type===type);
     if(ex){markDeleted(ex.id);setMeals(p=>p.filter(m=>m.id!==ex.id));showT(`${ML[type]} entfernt`);}
-    else{setMeals(p=>[{id:Date.now()+'_'+Math.random().toString(36).slice(2),type,datum:cd,monat:cm,wert:SB[type],label:ML[type]},...p]);showT(`✓ ${ML[type]} – ${fmt(SB[type])}`);}
+    else{
+      // Der Wert kommt aus dem Jahr des Eintrags, nicht aus dem heutigen.
+      const wert=getSachbezugswert(cd,type);
+      if(wert===null){showT(`Für ${cd.slice(0,4)} sind keine Sachbezugswerte hinterlegt – bitte App aktualisieren.`);return;}
+      setMeals(p=>[{id:Date.now()+'_'+Math.random().toString(36).slice(2),type,datum:cd,monat:cm,wert,label:ML[type]},...p]);showT(`✓ ${ML[type]} – ${fmt(wert)}`);
+    }
   };
   const toggleFav=id=>setFavs(p=>p.includes(id)?p.filter(f=>f!==id):[...p,id]);
   const[undoEnt,setUndoEnt]=useState(null); // {entry, countdown}
@@ -2927,7 +2982,11 @@ function App(){
 
 // ── HOME
 function HomeTab({me,periodEnts,today,todayM,tw,tm,tm7,tm19,t7,t19,now,curPeriod,hh,onDel,onEdit}){
-  const p=calcPausch(hh&&hh.persons||[{typ:"inhaber",aktiv:true}],hh&&hh.betrieb).mGes,tges=tw+tm;
+  // Das Jahr des laufenden Zeitraums, nicht das heutige: am 2. Januar
+  // laeuft der Dezember-Zeitraum noch, und dessen Pauschbetrag gilt.
+  const pJahr=jahrAusDatum(curPeriod&&curPeriod.sk)||new Date().getFullYear();
+  const pRes=calcPausch(hh&&hh.persons||[{typ:"inhaber",aktiv:true}],hh&&hh.betrieb,pJahr);
+  const p=pRes.mGes,tges=tw+tm;
   // p kann 0 sein, wenn keine Person aktiv ist — sonst NaN in Balken und Text
   const pct=p>0?Math.min((tges/p)*100,100):0,spart=p-tges;
   const bc=pct<60?'var(--lime)':pct<85?'var(--amber)':'var(--red)';
@@ -2943,13 +3002,16 @@ function HomeTab({me,periodEnts,today,todayM,tw,tm,tm7,tm19,t7,t19,now,curPeriod
         <div className="hero-lbl">Warenentnahme {periodLbl}</div>
         <div className="hero-amt">{fN(tges)}<sup> €</sup></div>
         <div className="hero-sub">{
-          p<=0 ? 'Keine Person aktiv — Pauschbetrag im Bericht einstellen'
+          // Ausstehend zuerst: sonst liest sich das fehlende BMF-Schreiben
+          // wie "keine Person aktiv", und der Nutzer sucht am falschen Ort.
+          pRes.ausstehend ? `BMF-Pauschbeträge für ${pJahr} noch nicht veröffentlicht — Entnahmen werden weiter erfasst`
+          : p<=0 ? 'Keine Person aktiv — Pauschbetrag im Bericht einstellen'
           : tges<=0 ? `Noch nichts erfasst · Pauschbetrag ${fN(p)} € pro Monat`
           : spart>=0 ? `${fN(spart)} € unter Pauschbetrag — Einzeldoku lohnt sich`
           : `${fN(Math.abs(spart))} € über Pauschbetrag`
         }</div>
         <div className="prog-track"><div className="prog-fill" style={{width:pct+'%',background:bc}}/></div>
-        <div className="prog-lbls"><span>{fN(tw)} €</span><span>Pausch. {fN(p)} €</span></div>
+        <div className="prog-lbls"><span>{fN(tw)} €</span><span>{pRes.ausstehend?'Pausch. ausstehend':`Pausch. ${fN(p)} €`}</span></div>
       </div>
 
       <div className="g2">
@@ -2985,7 +3047,7 @@ function HomeTab({me,periodEnts,today,todayM,tw,tm,tm7,tm19,t7,t19,now,curPeriod
         <div className="ch"><span className="ch-t">Personalessen heute</span><span className="pill pl">{fmt(todayM.reduce((s,m)=>s+m.wert,0))}</span></div>
         {todayM.map(m=><div key={m.id} className="row">
           <div className="ri" style={{background:'var(--ld)'}}>{MI[m.type]}</div>
-          <div className="rb"><div className="rn">{m.label}</div><div className="rm">Sachbezugswert {WERTE_JAHR}</div></div>
+          <div className="rb"><div className="rn">{m.label}</div><div className="rm">Sachbezugswert {jahrAusDatum(m.datum)||''}</div></div>
           <div className="rr"><div className="rv">{fmt(m.wert)}</div></div>
         </div>)}
       </div>}
@@ -3049,7 +3111,16 @@ function MealsTab({meals,setMeals,cd,cm,curPeriod,pruefeSchreibrecht=()=>true}){
     if(count(type)>0 && !window.confirm(
         `${ML[type]} ist für diesen Tag schon erfasst.\n\nNoch einmal hinzufügen?`))return;
     const monat=selDate.slice(0,7);
-    setMeals(p=>[{id:Date.now()+'_'+Math.random().toString(36).slice(2),type,datum:selDate,monat,wert:SB[type],label:ML[type]},...p]);
+    // Der Wert gehoert zum Tag der Mahlzeit. Ein im Januar nachgetragenes
+    // Dezember-Essen behaelt deshalb den Wert des Vorjahres.
+    const wert=getSachbezugswert(selDate,type);
+    if(wert===null){
+      window.alert(`Für ${selDate.slice(0,4)} sind in dieser Fassung keine Sachbezugswerte hinterlegt.\n\n`+
+        `Der Eintrag wurde nicht gespeichert — ein geratener Wert stünde sonst in der Steuerdokumentation.\n\n`+
+        `Bitte die App aktualisieren.`);
+      return;
+    }
+    setMeals(p=>[{id:Date.now()+'_'+Math.random().toString(36).slice(2),type,datum:selDate,monat,wert,label:ML[type]},...p]);
   };
   const removeOne=type=>{
     const matches=meals.filter(m=>m.datum===selDate&&m.type===type);
@@ -3076,7 +3147,7 @@ function MealsTab({meals,setMeals,cd,cm,curPeriod,pruefeSchreibrecht=()=>true}){
 
   return(<div>
     <div className="hdr">
-      <div className="hdr-eye">Sachbezugswert {WERTE_JAHR}</div>
+      <div className="hdr-eye">Sachbezugswert {cm.slice(0,4)}</div>
       <div className="hdr-title">Personal<em>essen</em></div>
     </div>
     <div className="cnt">
@@ -3123,7 +3194,8 @@ function MealsTab({meals,setMeals,cd,cm,curPeriod,pruefeSchreibrecht=()=>true}){
                 {c>0&&<div className="mc2">×{c}</div>}
                 <div className="mi">{MI[t]}</div>
                 <div className="ml">{ML[t]}</div>
-                <div className="mp">{fmt(SB[t])}</div>
+                {/* Der Preis gehoert zum gewaehlten Tag, nicht zum heutigen. */}
+                <div className="mp">{(()=>{const w=getSachbezugswert(selDate,t);return w===null?'—':fmt(w);})()}</div>
               </button>
               {c>0&&<button onClick={()=>removeOne(t)} style={{fontSize:11,color:'var(--t2)',background:'none',border:'1px solid var(--border)',borderRadius:8,padding:'2px 10px',cursor:'pointer'}}>− entfernen</button>}
             </div>
@@ -3155,8 +3227,8 @@ function MealsTab({meals,setMeals,cd,cm,curPeriod,pruefeSchreibrecht=()=>true}){
 
       <div className="card">
         <div className="ch"><span className="ch-t" style={{display:'flex',alignItems:'center'}}>Amtliche Tagespreise Personalessen<Tooltip text="Diese Beträge legt das Finanzamt jährlich fest. Sie bestimmen, wie viel Lohnsteuer pro Mahlzeit anfällt – unabhängig davon, was die Mahlzeit tatsächlich kostet."/></span></div>
-        {Object.entries(SB).map(([t,v])=><div key={t} className="rl"><span style={{color:'var(--t2)'}}>{MI[t]} {ML[t]}</span><span>{fmt(v)} / Tag</span></div>)}
-        <div className="rl" style={{borderTop:'1px solid var(--border)'}}><span style={{color:'var(--t2)'}}>Alle 3 Mahlzeiten</span><span style={{color:'#2a6010'}}>{fmt(SB.frueh+SB.mittag+SB.abend)} / Tag</span></div>
+        {Object.entries(SACHBEZUGSWERTE[SB_NEUESTES_JAHR]).map(([t,v])=><div key={t} className="rl"><span style={{color:'var(--t2)'}}>{MI[t]} {ML[t]}</span><span>{fmt(v)} / Tag</span></div>)}
+        <div className="rl" style={{borderTop:'1px solid var(--border)'}}><span style={{color:'var(--t2)'}}>Alle 3 Mahlzeiten</span><span style={{color:'#2a6010'}}>{fmt(SACHBEZUGSWERTE[SB_NEUESTES_JAHR].frueh+SACHBEZUGSWERTE[SB_NEUESTES_JAHR].mittag+SACHBEZUGSWERTE[SB_NEUESTES_JAHR].abend)} / Tag</span></div>
       </div>
     </div>
   </div>);
@@ -3799,12 +3871,40 @@ const BETRIEBE = {
 };
 const PM_FAKTOR = { inhaber:1, partner:1, kind_gross:0.5, kind_klein:0.5, kind_teen:1, kind:0.5 };
 
-function calcPausch(persons, betrieb){
-  const b=BETRIEBE[betrieb||'gaststaetten']||BETRIEBE.gaststaetten;
+// ── PAUSCHBETRAEGE JE KALENDERJAHR ─────────────────────────
+//
+// null heisst: fuer dieses Jahr liegt noch kein BMF-Schreiben vor.
+// Das ist etwas anderes als "null Euro" und muss im Bericht auch so
+// erscheinen — als ausstehend, nicht als Betrag. Die Werte des Vorjahres
+// einzusetzen waere die gefaehrlichste aller Moeglichkeiten: der Bericht
+// saehe vollstaendig aus und waere falsch.
+//
+// Stand 27.12.2026: Das Schreiben fuer 2027 ist noch nicht erschienen.
+// Das fuer 2026 kam am 23.12.2025, das fuer 2027 duerfte um den
+// Jahreswechsel folgen. Sobald es da ist, wird 2027 hier eingetragen —
+// dann rechnet der Bericht die offenen Zeitraeume von selbst aus.
+const PAUSCHBETRAEGE = {
+  2026: BETRIEBE,
+  2027: null,
+};
+const getPauschbetraege = jahr => PAUSCHBETRAEGE[jahr] || null;
+// Das neueste Jahr, fuer das Pauschbetraege vorliegen.
+const PAUSCH_NEUESTES_JAHR = Math.max(
+  ...Object.keys(PAUSCHBETRAEGE).filter(j=>PAUSCHBETRAEGE[j]).map(Number));
+
+// jahr ist das Kalenderjahr des Zeitraums. Fehlen fuer dieses Jahr die
+// Pauschbetraege, kommt ein Ergebnis mit ausstehend:true zurueck, dessen
+// Betraege alle 0 sind — die Anzeige darf diese 0 nicht als Zahl zeigen,
+// sondern prueft ausstehend.
+function calcPausch(persons, betrieb, jahr){
+  const tab = getPauschbetraege(jahr ?? PAUSCH_NEUESTES_JAHR);
+  const b   = BETRIEBE[betrieb||'gaststaetten']||BETRIEBE.gaststaetten;
+  if(!tab) return { ausstehend:true, jahr, j7:0, j19:0, jGes:0, m7:0, m19:0, mGes:0, b };
+  const w   = tab[betrieb||'gaststaetten']||tab.gaststaetten;
   const aktiv = persons.filter(p=>p.aktiv);
-  const j7  = aktiv.reduce((s,p)=>s+(b.ust7  *(PM_FAKTOR[p.typ]||1)),0);
-  const j19 = aktiv.reduce((s,p)=>s+(b.ust19 *(PM_FAKTOR[p.typ]||1)),0);
-  return { j7, j19, jGes:j7+j19, m7:j7/12, m19:j19/12, mGes:(j7+j19)/12, b };
+  const j7  = aktiv.reduce((s,p)=>s+(w.ust7  *(PM_FAKTOR[p.typ]||1)),0);
+  const j19 = aktiv.reduce((s,p)=>s+(w.ust19 *(PM_FAKTOR[p.typ]||1)),0);
+  return { ausstehend:false, jahr, j7, j19, jGes:j7+j19, m7:j7/12, m19:j19/12, mGes:(j7+j19)/12, b };
 }
 
 function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
@@ -3816,7 +3916,6 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
   const[editName,setEditName]=useState(null); // id der Person die umbenannt wird
 
   const persons = hh?.persons||[{id:'i1',typ:'inhaber',name:'Inhaber',aktiv:true}];
-  const pausch = useMemo(()=>calcPausch(persons,hh.betrieb),[persons,hh.betrieb]);
 
   const addPerson=(typ)=>{
     const labels={partner:'Partner/in',kind_gross:'Kind (2–12 J.)',kind_klein:'Kind (2–12 J.)',kind_teen:'Kind (ab 12 J.)'};
@@ -3851,6 +3950,10 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
 
   const[selKey,setSelKey]=useState(null);
   const sel=selKey?periods.find(p=>p.key===selKey):periods[0];
+  // Der Pauschbetrag gehoert zum Jahr des gewaehlten Zeitraums. Er stand
+  // frueher weiter oben und damit vor 'sel' — das ging nur gut, solange
+  // es ueberhaupt nur ein Jahr gab.
+  const pausch = useMemo(()=>calcPausch(persons,hh.betrieb,jahrAusDatum(sel&&sel.sk)),[persons,hh.betrieb,sel]);
   const me=useMemo(()=>sel?ents.filter(e=>e.datum?.slice(0,10)>=sel.sk&&e.datum?.slice(0,10)<=sel.ek):[]  ,[sel,ents]);
   const mm=useMemo(()=>sel?meals.filter(m=>m.datum>=sel.sk&&m.datum<=sel.ek):[]  ,[sel,meals]);
   const tw=roundCurrency(me.reduce((s,e)=>s+e.wert,0));
@@ -3864,7 +3967,10 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
       console.warn('[Warenentnahme] Summenabweichung EU: t7+t19=',sumParts,'tw=',roundCurrency(tw));
   },[t7,t19,tw]);
   const einzelnachweis=tw+tm; // Warenentnahme + Sachbezug Personalessen
-  const spart=pausch.mGes-einzelnachweis;
+  // Ohne Pauschbetrag gibt es keine Ersparnis und keine Ueberschreitung —
+  // nur eine Zahl, die aussieht wie eine. Deshalb null statt einer Rechnung
+  // gegen 0, und jede Anzeige davon prueft das.
+  const spart=pausch.ausstehend?null:pausch.mGes-einzelnachweis;
 
   const exportCSV=()=>{
     if(!sel)return;
@@ -4020,13 +4126,13 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
     wsU['!cols']=[{wch:14},{wch:14},{wch:14},{wch:16}];
     window.XLSX.utils.book_append_sheet(WB,wsU,'USt-Aufschlüsselung');
     // Sheet 4: Zusammenfassung
-    const p=calcPausch(persons,hh.betrieb);
+    const p=calcPausch(persons,hh.betrieb,jahrAusDatum(sel&&sel.sk));
     const tges=me.reduce((s,e)=>s+e.wert,0)+mm.reduce((s,m)=>s+m.wert,0);
     const sumData=[
       ['Eigenverbrauchsdokumentation'],['Zeitraum',sel.lbl],['Erstellt',new Date().toLocaleDateString('de-DE')],[],
-      ['Pauschbetrag/Monat',p.mGes.toFixed(2)+' €'],['Warenentnahmen',me.reduce((s,e)=>s+e.wert,0).toFixed(2)+' €'],
+      ['Pauschbetrag/Monat',p.ausstehend?'ausstehend (BMF-Schreiben '+(jahrAusDatum(sel&&sel.sk)||'')+' nicht veröffentlicht)':p.mGes.toFixed(2)+' €'],['Warenentnahmen',me.reduce((s,e)=>s+e.wert,0).toFixed(2)+' €'],
       ['Personalessen',mm.reduce((s,m)=>s+m.wert,0).toFixed(2)+' €'],['Gesamt',tges.toFixed(2)+' €'],
-      ['Verbleibend',(p.mGes-tges).toFixed(2)+' €'],
+      ['Verbleibend',p.ausstehend?'ausstehend':(p.mGes-tges).toFixed(2)+' €'],
     ];
     window.XLSX.utils.book_append_sheet(WB,window.XLSX.utils.aoa_to_sheet(sumData),'Zusammenfassung');
     window.XLSX.writeFile(WB,`Eigenverbrauch-${sel.sk}-${sel.ek}.xlsx`);
@@ -4043,7 +4149,9 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
       betrieb:hh.betrieb||'gaststaetten',
       betriebLabel:(BETRIEBE[hh.betrieb||'gaststaetten']||BETRIEBE.gaststaetten).label,
       personenAktiv:persons.filter(p=>p.aktiv).map(p=>({name:p.name,typ:p.typ})),
-      pauschBetragMonat:roundCurrency(pausch.mGes),
+      // null, nicht 0: ein Empfaenger darf mit einem fehlenden Wert nicht rechnen.
+      pauschBetragMonat:pausch.ausstehend?null:roundCurrency(pausch.mGes),
+      pauschBetragAusstehend:!!pausch.ausstehend,
       exportTimestamp:exportTS,
       reportVersion:EU_REPORT_VERSION,
     };
@@ -4109,7 +4217,9 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
     doc.roundedRect(ML,y,TW,18,2,2,'FD');
     doc.setTextColor(...GRAY);doc.setFontSize(8);doc.setFont('helvetica','normal');
     doc.text(`Personen: ${personStr}`,ML+4,y+6);
-    doc.text(`Pauschbetrag/Monat: ${fN(pausch.mGes)} €  (davon 7% MwSt: ${fN(pausch.m7)} €,  19% MwSt: ${fN(pausch.m19)} €)`,ML+4,y+11);
+    doc.text(pausch.ausstehend
+      ? `Pauschbetrag/Monat: ausstehend \u2014 BMF-Schreiben fuer ${jahrAusDatum(sel&&sel.sk)||''} noch nicht veroeffentlicht`
+      : `Pauschbetrag/Monat: ${fN(pausch.mGes)} €  (davon 7% MwSt: ${fN(pausch.m7)} €,  19% MwSt: ${fN(pausch.m19)} €)`,ML+4,y+11);
     doc.text(`Erstellt: ${new Date().toLocaleDateString('de-DE')}`,ML+4,y+16);
     y+=24;
 
@@ -4180,11 +4290,14 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
     y+=4;
 
     // ── PERSONALESSEN
-    section(`Personalessen (amtliche Tagespreise ${WERTE_JAHR})`);
+    // Ein Zeitraum kann ueber den Jahreswechsel laufen. Dann stehen hier
+    // beide Jahre, und die Spalte "Grundlage" nennt je Zeile ihr eigenes.
+    const pdfSbJahre=[...new Set(mm.map(m=>jahrAusDatum(m.datum)).filter(Boolean))].sort().join(' / ')||SB_NEUESTES_JAHR;
+    section(`Personalessen (amtliche Tagespreise ${pdfSbJahre})`);
     if(mm.length){
       const cw=[22,60,44,20];
       tableHead(['Datum','Mahlzeit','Grundlage','Wert'],cw);
-      mm.forEach((m,i)=>tableRow([m.datum,m.label,`Sachbezugswert ${WERTE_JAHR}`,`${fN(m.wert)} €`],cw,i%2===0));
+      mm.forEach((m,i)=>tableRow([m.datum,m.label,`Sachbezugswert ${jahrAusDatum(m.datum)||''}`,`${fN(m.wert)} €`],cw,i%2===0));
       y+=2;
       totalRow('Gesamt Personalessen',`${fN(tm)} €`);
     } else {
@@ -4240,12 +4353,21 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
     doc.text('Pauschbetrag-Vergleich',ML+4,y+7);
     doc.setFontSize(8.5);doc.setFont('helvetica','normal');doc.setTextColor(...BLACK);
     doc.text(`Einzelnachweis: ${fN(einzelnachweis)} €`,ML+4,y+13);
-    doc.text(`Pauschbetrag (${aktP.length} Person${aktP.length>1?'en':''}): ${fN(pausch.mGes)} €`,ML+4,y+18);
+    doc.text(pausch.ausstehend
+      ? `Pauschbetrag (${aktP.length} Person${aktP.length>1?'en':''}): ausstehend`
+      : `Pauschbetrag (${aktP.length} Person${aktP.length>1?'en':''}): ${fN(pausch.mGes)} €`,ML+4,y+18);
     doc.setFont('helvetica','bold');
-    doc.setTextColor(spart>=0?GREEN[0]:180,spart>=0?GREEN[1]:30,spart>=0?GREEN[2]:30);
-    doc.text(`${spart>=0?'Ersparnis durch Einzelnachweis':'Überschreitung des Pauschbetrags'}: ${fN(Math.abs(spart))} €`,ML+TW,y+13,{align:'right'});
-    doc.setFont('helvetica','italic');doc.setFontSize(7.5);doc.setTextColor(...GRAY);
-    doc.text(spart>=0?'Einzeldokumentation empfehlenswert – weniger Steuern als Pauschbetrag.':'Pauschbetrag günstiger – ggf. Pauschbetrag nutzen.',ML+TW,y+18,{align:'right'});
+    if(spart===null){
+      doc.setTextColor(...GRAY);
+      doc.text('Vergleich noch nicht moeglich',ML+TW,y+13,{align:'right'});
+      doc.setFont('helvetica','italic');doc.setFontSize(7.5);
+      doc.text('Die Einzeldokumentation ist vollstaendig und verwendbar.',ML+TW,y+18,{align:'right'});
+    } else {
+      doc.setTextColor(spart>=0?GREEN[0]:180,spart>=0?GREEN[1]:30,spart>=0?GREEN[2]:30);
+      doc.text(`${spart>=0?'Ersparnis durch Einzelnachweis':'Überschreitung des Pauschbetrags'}: ${fN(Math.abs(spart))} €`,ML+TW,y+13,{align:'right'});
+      doc.setFont('helvetica','italic');doc.setFontSize(7.5);doc.setTextColor(...GRAY);
+      doc.text(spart>=0?'Einzeldokumentation empfehlenswert – weniger Steuern als Pauschbetrag.':'Pauschbetrag günstiger – ggf. Pauschbetrag nutzen.',ML+TW,y+18,{align:'right'});
+    }
     y+=30;
 
     // ── UNTERSCHRIFT
@@ -4293,7 +4415,11 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
   return(<div>
     <div className="hdr"><div className="hdr-eye">Steuerliche Auswertung</div><div className="hdr-title">Monats<em>bericht</em></div></div>
     <div className="cnt">
-      <JahrHinweis jahr={new Date().getFullYear()}/>
+      {/* Nicht das heutige Jahr, sondern die des gewaehlten Zeitraums:
+          ein Bericht ueber den Jahreswechsel betrifft beide. */}
+      {[...new Set([(sel?.sk||'').slice(0,4),(sel?.ek||'').slice(0,4)].filter(Boolean))]
+        .concat(sel?[]:[String(new Date().getFullYear())])
+        .map(j=><JahrHinweis key={j} jahr={parseInt(j)}/>)}
 
       <div className="sec" style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
         <span>Betriebsart</span>
@@ -4357,7 +4483,7 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
         </div>)}
         <div className="rl" style={{borderTop:'1px solid var(--border)'}}>
           <span style={{color:'var(--t2)',fontSize:11}}>Pauschbetrag gesamt/Monat</span>
-          <span style={{color:'#2a6010',fontWeight:600}}>{fN(pausch.mGes)} €</span>
+          <span style={{color:'#2a6010',fontWeight:600}}>{pausch.ausstehend?'ausstehend':`${fN(pausch.mGes)} €`}</span>
         </div>
       </div>
       {showHH&&<div className="card" style={{marginBottom:16,padding:'12px 16px'}}>
@@ -4432,14 +4558,14 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
               <div className="rl"><span style={{color:'var(--t2)'}}>Warenentnahme</span><span>{fmt(tw)}</span></div>
               <div className="rl"><span style={{color:'var(--t2)'}}>Sachbezug Personalessen</span><span>{fmt(tm)}</span></div>
               <div className="rl" style={{borderTop:'1px solid var(--border)',paddingTop:12,marginTop:4}}><span style={{color:'var(--text)',fontWeight:600}}>Dein Einzelnachweis</span><span style={{fontWeight:600}}>{fmt(einzelnachweis)}</span></div>
-              <div className="rl"><span style={{color:'var(--t2)'}}>Pausch. ({persons.filter(p=>p.aktiv).length} P.)</span><span style={{color:'var(--t2)'}}>{fmt(pausch.mGes)}</span></div>
+              <div className="rl"><span style={{color:'var(--t2)'}}>Pausch. ({persons.filter(p=>p.aktiv).length} P.)</span><span style={{color:'var(--t2)'}}>{pausch.ausstehend?'ausstehend':fmt(pausch.mGes)}</span></div>
             </div>
-            <div className="sbox" style={{background:spart>=0?'var(--ld)':'rgba(240,90,58,.08)',border:`1px solid ${spart>=0?'rgba(200,240,96,.2)':'rgba(240,90,58,.2)'}`}}>
-              <div className="sbox-icon">{spart>=0?<Icon name="check_circle" size={26} color="var(--lime)"/>:<Icon name="alert_triangle" size={26} color="var(--amber)"/>}</div>
+            <div className="sbox" style={{background:spart===null?'var(--s2)':spart>=0?'var(--ld)':'rgba(240,90,58,.08)',border:`1px solid ${spart===null?'var(--border)':spart>=0?'rgba(200,240,96,.2)':'rgba(240,90,58,.2)'}`}}>
+              <div className="sbox-icon">{spart===null?<Icon name="file_text" size={26} color="var(--t2)"/>:spart>=0?<Icon name="check_circle" size={26} color="var(--lime)"/>:<Icon name="alert_triangle" size={26} color="var(--amber)"/>}</div>
               <div>
-                <div className="sbox-lbl">{spart>=0?'Ersparnis':'Überschreitung'}</div>
-                <div className="sbox-amt" style={{color:spart>=0?'var(--lime)':'var(--red)'}}>{fmt(Math.abs(spart))}</div>
-                <div className="sbox-note">{spart>=0?'Einzeldoku günstiger – Bericht zeigen.':'Pauschbetrag verwenden.'}</div>
+                <div className="sbox-lbl">{spart===null?'Vergleich offen':spart>=0?'Ersparnis':'Überschreitung'}</div>
+                <div className="sbox-amt" style={{color:spart===null?'var(--t2)':spart>=0?'var(--lime)':'var(--red)',fontSize:spart===null?15:undefined}}>{spart===null?'ausstehend':fmt(Math.abs(spart))}</div>
+                <div className="sbox-note">{spart===null?'BMF-Pauschbeträge fehlen noch. Deine Einzeldoku ist vollständig.':spart>=0?'Einzeldoku günstiger – Bericht zeigen.':'Pauschbetrag verwenden.'}</div>
               </div>
             </div>
             <div className="sec" style={{marginTop:16}}>Export</div>
@@ -4482,7 +4608,8 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
                   const ptw=pe.reduce((s,e)=>s+e.wert,0);
                   const ptm=pm.reduce((s,m)=>s+m.wert,0);
                   const ptges=ptw+ptm;
-                  const ppausch=calcPausch(persons,hh.betrieb).mGes;
+                  const pRes2=calcPausch(persons,hh.betrieb,jahrAusDatum(p.sk));
+                  const ppausch=pRes2.mGes;
                   const pdiff=ppausch-ptges;
                   const isSelected=sel&&p.key===sel.key;
                   return(<tr key={p.key} onClick={()=>setSelKey(p.key)} style={{cursor:'pointer',background:isSelected?'rgba(168,208,96,.08)':'none',borderBottom:'1px solid var(--border)'}}>
@@ -4490,8 +4617,8 @@ function ReportTab({ents,meals,hh,setHH,periodDay,setPeriodDay}){
                     <td style={{textAlign:'right',padding:'5px 8px',color:'var(--t2)'}}>{ptw>0?fN(ptw):'-'}</td>
                     <td style={{textAlign:'right',padding:'5px 8px',color:'var(--t2)'}}>{ptm>0?fN(ptm):'-'}</td>
                     <td style={{textAlign:'right',padding:'5px 8px',fontWeight:600}}>{ptges>0?fN(ptges):'-'}</td>
-                    <td style={{textAlign:'right',padding:'5px 8px',color:'var(--t2)'}}>{fN(ppausch)}</td>
-                    <td style={{textAlign:'right',padding:'5px 8px',color:pdiff>=0?'var(--lime2)':'var(--red)',fontWeight:600}}>{pdiff>=0?'+':''}{fN(pdiff)}</td>
+                    <td style={{textAlign:'right',padding:'5px 8px',color:'var(--t2)'}}>{pRes2.ausstehend?'–':fN(ppausch)}</td>
+                    <td style={{textAlign:'right',padding:'5px 8px',color:pRes2.ausstehend?'var(--t2)':pdiff>=0?'var(--lime2)':'var(--red)',fontWeight:600}}>{pRes2.ausstehend?'ausstehend':`${pdiff>=0?'+':''}${fN(pdiff)}`}</td>
                   </tr>);
                 })}
                 </tbody>
@@ -5368,13 +5495,13 @@ Alle Lebensmittel=7%, Spirituosen/Getränke=19%.`;
       </div>
       </>}
 
-      {rechtsform!=='gmbh'&&<><div className="sec" style={{marginTop:20,display:'flex',alignItems:'center'}}>Steuerlicher Jahresbetrag {WERTE_JAHR} – {BETRIEBE[hh.betrieb||'gaststaetten'].label}<Tooltip text="Fester Jahresbetrag pro Person für private Warenentnahmen – kein Einzelnachweis nötig. Wert gilt je nach Betriebsart und wird jährlich vom BMF festgelegt."/></div>
+      {rechtsform!=='gmbh'&&<><div className="sec" style={{marginTop:20,display:'flex',alignItems:'center'}}>Steuerlicher Jahresbetrag {PAUSCH_NEUESTES_JAHR} – {BETRIEBE[hh.betrieb||'gaststaetten'].label}<Tooltip text="Fester Jahresbetrag pro Person für private Warenentnahmen – kein Einzelnachweis nötig. Wert gilt je nach Betriebsart und wird jährlich vom BMF festgelegt."/></div>
       <div className="card">
         {(()=>{const b=BETRIEBE[hh.betrieb||'gaststaetten'];return[['Jahreswert gesamt',fmt(b.ust7+b.ust19)],['davon 7% MwSt',fmt(b.ust7)],['davon 19% MwSt',fmt(b.ust19)],['Monatswert (1 Person)',fmt((b.ust7+b.ust19)/12)]].map(([l,v])=><div key={l} className="rl"><span style={{color:'var(--t2)',fontSize:12}}>{l}</span><span>{v}</span></div>);})()}
       </div>
-      <div className="sec">Amtliche Tagespreise Personalessen {WERTE_JAHR}</div>
+      <div className="sec">Amtliche Tagespreise Personalessen {SB_NEUESTES_JAHR}</div>
       <div className="card">
-        {Object.entries(SB).map(([t,v])=><div key={t} className="rl"><span style={{color:'var(--t2)'}}>{MI[t]} {ML[t]}</span><span>{fmt(v)} / Tag</span></div>)}
+        {Object.entries(SACHBEZUGSWERTE[SB_NEUESTES_JAHR]).map(([t,v])=><div key={t} className="rl"><span style={{color:'var(--t2)'}}>{MI[t]} {ML[t]}</span><span>{fmt(v)} / Tag</span></div>)}
       </div></>}
     </div>
   </div>);
@@ -5420,10 +5547,18 @@ if('serviceWorker' in navigator){
 // --- GMBH MODULE START ---
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Gesetzliche Konstanten — jährlich prüfen (BMF-Schreiben Anfang Januar)
-const GMBH_SACHBEZUG_JAHR = WERTE_JAHR;
-const GMBH_SB = { frueh:2.37, mittag:4.57, abend:4.57 }; // Sachbezugswerte 2026 (BMF)
-const GMBH_RABATT_FREIBETRAG = 1080; // §8 Abs.3 EStG Jahres-Freibetrag — Stand 2026
+// Gesetzliche Konstanten.
+//
+// Die Sachbezugswerte standen hier bis zum 27.12.2026 ein zweites Mal als
+// GMBH_SB — dieselben drei Zahlen wie oben in SB. Zwei Kopien derselben
+// amtlichen Werte laufen beim naechsten Update auseinander, und der
+// GmbH-Modus ist gerade der, in dem sie in eine Lohnabrechnung gehen.
+// Beide Modi fragen jetzt dieselbe Tabelle SACHBEZUGSWERTE ueber
+// getSachbezugswert() ab.
+//
+// Der Freibetrag haengt nicht am Jahr der Werte: § 8 Abs. 3 EStG nennt
+// 1.080 Euro ohne Befristung. Er bleibt deshalb eine einfache Konstante.
+const GMBH_RABATT_FREIBETRAG = 1080; // §8 Abs.3 EStG Jahres-Freibetrag
 const GMBH_DEFAULT_MV = [
   { kat:'Gemüse',          einheit:'kg', wert:2.50, mwst:7  },
   { kat:'Obst',            einheit:'kg', wert:3.00, mwst:7  },
@@ -5446,18 +5581,29 @@ const GMBH_DEFAULT_MV = [
 //
 // Die Warnung stand frueher nur in der GmbH-Ansicht und dort nicht im
 // Bericht — also gerade nicht auf der Seite, die die Dokumente erzeugt.
-function JahrHinweis({jahr}){
-  if(!(jahr>WERTE_JAHR))return null;
+//
+// Sie verglich bis zum 27.12.2026 nur "Jahr groesser als WERTE_JAHR". Das
+// warnte pauschal fuer jedes Folgejahr, auch wenn die Werte dafuer laengst
+// vorlagen — und sagte nicht, welche. Jetzt wird gefragt, was fuer dieses
+// Jahr wirklich fehlt. Beide Modi brauchen Sachbezugswerte, die
+// Pauschbetraege nur das Einzelunternehmen.
+function JahrHinweis({jahr, modus}){
+  const sbFehlt     = !sachbezugJahrBekannt(jahr);
+  const pauschFehlt = modus!=='gmbh' && !getPauschbetraege(jahr);
+  if(!sbFehlt && !pauschFehlt) return null;
+  const fehlt = [sbFehlt&&'Sachbezugswerte', pauschFehlt&&'BMF-Pauschbeträge'].filter(Boolean).join(' und ');
   return(
     <div style={{background:'rgba(240,180,58,.12)',border:'1px solid rgba(240,180,58,.4)',
       borderRadius:10,padding:'10px 12px',marginBottom:12,fontSize:12,lineHeight:1.5}}>
-      ⚠ <strong>Werte prüfen:</strong> Pauschbeträge, Sachbezugswerte und Freibetrag sind für {WERTE_JAHR} hinterlegt,
-      aktuell ist {jahr}. Die BMF-Werte ändern sich jährlich — bitte App-Update einspielen, sonst wird mit veralteten Beträgen gerechnet.
+      ⚠ <strong>Werte fehlen für {jahr}:</strong> {fehlt}.
+      {pauschFehlt&&!sbFehlt&&' Das BMF veröffentlicht die Pauschbeträge meist erst zum Jahreswechsel. Entnahmen lassen sich weiter erfassen — der Jahresbetrag bleibt so lange offen und wird nicht mitgerechnet.'}
+      {sbFehlt&&' Mahlzeiten lassen sich für dieses Jahr nicht erfassen, solange kein Wert hinterlegt ist. Bitte App-Update einspielen.'}
     </div>
   );
 }
-// Alter Name, damit die GmbH-Ansichten unveraendert bleiben.
-const GmbhJahrHinweis=JahrHinweis;
+// Alter Name, damit die GmbH-Ansichten unveraendert bleiben. Die GmbH
+// rechnet nicht mit Pauschbetraegen, deshalb der feste Modus.
+const GmbhJahrHinweis=({jahr})=><JahrHinweis jahr={jahr} modus="gmbh"/>;
 
 // ── GEBINDE-EINHEIT → Entnahme-Einheit
 // BNN-Preislisten liefern Gebinde wie "12 FL 0,7" (Kiste mit 12 Flaschen).
@@ -5812,7 +5958,7 @@ function GmbhHomeTab({meals,withdrawals,persons,now,setTab,curPeriod}){
         <div className="sec">Schnellerfassung</div>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:16}}>
           {[
-            {tab:'meals',icon:'utensils',label:'Mahlzeit erfassen',sub:`Sachbezugswerte ${GMBH_SACHBEZUG_JAHR}`},
+            {tab:'meals',icon:'utensils',label:'Mahlzeit erfassen',sub:`Sachbezugswerte ${SB_NEUESTES_JAHR}`},
             {tab:'add',icon:'package',label:'Warenmitnahme',sub:'Warenrabatt / Marktwert'},
           ].map(({tab:t,icon,label,sub})=>(
             <button key={t} onClick={()=>setTab&&setTab(t)}
@@ -5868,7 +6014,15 @@ function GmbhMealsTab({meals,setMeals,persons,cd,cm,curPeriod,pruefeSchreibrecht
     if(count(type)>0 && !window.confirm(
         `${ML[type]} ist für diesen Tag schon erfasst.\n\nNoch einmal hinzufügen?`))return;
     const monat=selDate.slice(0,7);
-    setMeals(p=>[{id:'gm_'+Date.now()+'_'+Math.random().toString(36).slice(2),type,datum:selDate,monat,person:selPerson,vorteil:GMBH_SB[type],label:ML[type]},...p]);
+    // Wie im Einzelunternehmen: der Wert kommt aus dem Jahr der Mahlzeit.
+    const vorteil=getSachbezugswert(selDate,type);
+    if(vorteil===null){
+      window.alert(`Für ${selDate.slice(0,4)} sind in dieser Fassung keine Sachbezugswerte hinterlegt.\n\n`+
+        `Der Eintrag wurde nicht gespeichert — ein geratener Wert liefe sonst in die Lohnabrechnung.\n\n`+
+        `Bitte die App aktualisieren.`);
+      return;
+    }
+    setMeals(p=>[{id:'gm_'+Date.now()+'_'+Math.random().toString(36).slice(2),type,datum:selDate,monat,person:selPerson,vorteil,label:ML[type]},...p]);
   };
   const removeOne=type=>{
     const matches=meals.filter(m=>m.datum===selDate&&m.person===selPerson&&m.type===type);
@@ -5888,7 +6042,7 @@ function GmbhMealsTab({meals,setMeals,persons,cd,cm,curPeriod,pruefeSchreibrecht
   return(
     <div>
       <div className="hdr">
-        <div className="hdr-eye">GmbH Sachbezug {GMBH_SACHBEZUG_JAHR}</div>
+        <div className="hdr-eye">GmbH Sachbezug {cm.slice(0,4)}</div>
         <div className="hdr-title">Mahl<em>zeiten</em></div>
       </div>
       <div className="cnt">
@@ -5951,7 +6105,8 @@ function GmbhMealsTab({meals,setMeals,persons,cd,cm,curPeriod,pruefeSchreibrecht
                   {c>0&&<div className="mc2">×{c}</div>}
                   <div className="mi">{MI[t]}</div>
                   <div className="ml">{ML[t]}</div>
-                  <div className="mp">{fmt(GMBH_SB[t])}</div>
+                  {/* Der Preis gehoert zum gewaehlten Tag, nicht zum heutigen. */}
+                  <div className="mp">{(()=>{const w=getSachbezugswert(selDate,t);return w===null?'—':fmt(w);})()}</div>
                 </button>
                 {c>0&&<button onClick={()=>removeOne(t)} style={{fontSize:11,color:'var(--t2)',background:'none',border:'1px solid var(--border)',borderRadius:8,padding:'2px 10px',cursor:'pointer'}}>− entfernen</button>}
               </div>
@@ -7961,7 +8116,9 @@ function GmbhReportTab({meals,withdrawals,persons,setPersons,firma,setFirma,peri
         {/* Der Hinweis gehoert gerade hierhin: dies ist die Seite, die die
             Belege erzeugt. Vorher stand er auf Start, Essen und Waren —
             ueberall ausser dort, wo das Dokument entsteht. */}
-        <JahrHinweis jahr={new Date().getFullYear()}/>
+        {/* GmbhJahrHinweis, nicht JahrHinweis: die GmbH rechnet nicht mit
+            Pauschbetraegen, ein Hinweis darauf waere hier falsch. */}
+        {[...new Set([yr,yr2].filter(Boolean))].map(j=><GmbhJahrHinweis key={j} jahr={parseInt(j)}/>)}
         {/* ── ABRECHNUNGSPERIODE EINSTELLUNG */}
         <div className="sec" style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
           <span>Abrechnungsperiode</span>
@@ -8079,7 +8236,7 @@ function GmbhReportTab({meals,withdrawals,persons,setPersons,firma,setFirma,peri
             <div className="ri" style={{background:'var(--ld)'}}><Icon name="utensils" size={18} color="var(--t2)"/></div>
             <div className="rb">
               <div className="rn">Mahlzeiten (Sachbezug)</div>
-              <div className="rm">Sachbezugswerte {GMBH_SACHBEZUG_JAHR}</div>
+              <div className="rm">Sachbezugswerte {yr===yr2?yr:`${yr}/${yr2}`}</div>
             </div>
             <div className="rr"><div className="rv">{fN(totalMeals)} €</div></div>
           </div>

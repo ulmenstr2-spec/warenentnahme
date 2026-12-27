@@ -114,7 +114,8 @@ React und React-DOM werden gebraucht, weil die App sie im Betrieb aus
 | `node pruefung/rechnen.mjs` | Die Geldfunktionen gegen exakte Bruchrechnung, 90.000 Werte je Rechenweg |
 | `node pruefung/ust-satz-exporte.mjs` | Alle vier Exportwege nennen denselben USt-Satz fürs Personalessen |
 | `node pruefung/pauschbetraege.mjs` | Die BMF-Werte in App **und** auf `pauschbetraege.html` gegen die amtliche Tabelle |
-| `node pruefung/jahreswechsel.mjs` | Beide Modi warnen im Folgejahr vor veralteten Werten — und vorher nicht |
+| `node pruefung/sachbezugswerte.mjs` | Die Mahlzeit wird nach dem Jahr ihres Datums bewertet — Grenztage des Jahreswechsels, beide Modi, angeklickt |
+| `node pruefung/jahreswechsel.mjs` | Jeder Modus warnt genau dann, wenn ihm Werte fehlen — und sonst nicht |
 | `node pruefung/perioden.mjs` | Jeder Tag liegt in genau einem Abrechnungszeitraum, Stichtag 1–31 über zwölf Jahre |
 | `node pruefung/perioden-bericht.mjs` | Der Bericht summiert genau die Einträge des gewählten Zeitraums, Grenztage inbegriffen |
 | `node pruefung/sync-loeschen.mjs` | Zwei Geräte gegen einen echten Server: Gelöschtes bleibt gelöscht, „Jetzt herunterladen" holt wirklich den Serverstand |
@@ -128,7 +129,7 @@ muss unter `/var/www/` liegen — auf ein Verzeichnis, das der Benutzer
 `www-data` nicht betreten darf, antwortet Apache mit 403, und das sieht
 wie ein Fehler in den Regeln aus.
 
-**Alle dreizehn laufen in GitHub Actions** — bei jedem Pull Request und
+**Alle vierzehn laufen in GitHub Actions** — bei jedem Pull Request und
 bei jedem Push auf `main`. Der Deploy hängt über `needs: pruefung` daran:
 schlägt eine Prüfung fehl, bleibt der alte Stand auf dem Server. Keine
 Prüfung darf deshalb einen Pfad dieser einen Umgebung voraussetzen;
@@ -219,12 +220,37 @@ Sortiment läuft vollständig zum ermäßigten. Eine pauschale Regel „nie 0"
 wäre daran zu Unrecht angesprungen; die Prüfung vergleicht deshalb Zeile
 für Zeile gegen das Schreiben statt gegen eine Faustregel.
 
-**Das Jahr steht in `WERTE_JAHR`, sonst nirgends.** Pauschbeträge,
-Sachbezugswerte und der Freibetrag gelten je Kalenderjahr. Beim nächsten
-BMF-Schreiben: `WERTE_JAHR` hochzählen, die drei Wertetabellen ersetzen,
+**Die amtlichen Werte stehen je Kalenderjahr in zwei Tabellen.**
+`SACHBEZUGSWERTE` (§ 2 SvEV) und `PAUSCHBETRAEGE` (BMF). Welcher Satz
+gilt, entscheidet das **Datum des Eintrags**, nie `new Date()` — ein im
+Januar nachgetragenes Dezember-Essen behält den Wert des Vorjahres.
+`getSachbezugswert(datum, mahlzeit)` ist der einzige Weg dorthin.
+
+Die beiden Tabellen reichen verschieden weit, und das ist kein Versehen:
+die Sachbezugswerte beschließt der Bundesrat im Oktober fürs Folgejahr,
+das BMF-Schreiben kommt erst um den Jahreswechsel. Es gibt deshalb
+Wochen, in denen die GmbH vollständig rechnen kann und das
+Einzelunternehmen nicht. Ein fehlendes Jahr steht als `null` und **nicht
+als 0** — `null` heißt „noch nicht veröffentlicht", 0 wäre ein Betrag und
+würde gerechnet. Jede Ausgabe prüft `ausstehend` und schreibt das Wort
+statt einer Zahl.
+
+Ein Jahr ohne Sachbezugswerte **fällt nicht aufs Vorjahr zurück**: die
+Erfassung hält an und sagt es. Eine still falsche Lohnabrechnung ist
+teurer als ein Knopf, der nicht sofort tut.
+
+Beim nächsten Schreiben: das Jahr in der betreffenden Tabelle ergänzen,
 `pruefung/pauschbetraege.mjs` aus dem neuen Schreiben nachziehen — nicht
-aus `app.html`, sonst bestätigt die Prüfung jeden Tippfehler. Bis das
-geschieht, warnt `JahrHinweis` den Nutzer in beiden Modi.
+aus `app.html`, sonst bestätigt die Prüfung jeden Tippfehler. Die beiden
+Jahresprüfungen lesen die Grenzjahre selbst aus `app.html` und ziehen
+mit. `JahrHinweis` nennt dem Nutzer, was genau fehlt.
+
+**`jahrAusDatum` liest das Jahr aus dem String, nicht über `new Date()`.**
+`new Date('2027-01-01')` legt UTC-Mitternacht an; `getFullYear()` liefert
+westlich von Greenwich dann 2026 — ausgerechnet der erste Tag der neuen
+Werte bekäme die alten. Am 27.12.2026 mit `TZ=America/Los_Angeles`
+nachgemessen: mit `new Date()` springt die Prüfung an, mit dem String
+nicht.
 
 **Der Abrechnungszeitraum wird nirgends mehr von Hand gerechnet.** Er
 läuft vom Stichtag bis zum Tag *vor* dem nächsten Stichtag; dadurch kann

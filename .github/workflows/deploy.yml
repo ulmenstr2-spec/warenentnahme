@@ -45,6 +45,7 @@ jobs:
         run: |
           node pruefung/mahlzeiten-dubletten.mjs
           node pruefung/ust-satz-exporte.mjs
+          node pruefung/sachbezugswerte.mjs
           node pruefung/jahreswechsel.mjs
           node pruefung/perioden-bericht.mjs
           node pruefung/freibetrag-ausgaben.mjs

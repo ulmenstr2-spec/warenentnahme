@@ -12,7 +12,7 @@
 // Jahreswerte netto je Person, gueltig 01.01.2026 bis 31.12.2026.
 // Am 15.09.2026 aus dem Schreiben selbst abgeschrieben, Zeile fuer Zeile.
 //
-// Beim naechsten BMF-Schreiben: WERTE_JAHR in app.html hochzaehlen, die
+// Beim naechsten BMF-Schreiben: das neue Jahr in PAUSCHBETRAEGE eintragen, die
 // Tabelle dort ersetzen und diese Tabelle hier gegen das neue Schreiben
 // neu abschreiben — aus dem Schreiben, nicht aus app.html.
 import fs from 'fs';
@@ -57,15 +57,43 @@ const ZUORDNUNG = {
 const erg = [];
 const p = (n, ok, d = '') => erg.push({ n, ok, d });
 
-// Das Jahr, fuer das die Werte hinterlegt sind.
-const jahrTreffer = src.match(/const WERTE_JAHR\s*=\s*(\d{4})/);
-p('WERTE_JAHR steht in app.html', !!jahrTreffer);
-if (jahrTreffer)
-  p(`WERTE_JAHR ist ${JAHR} — dasselbe Jahr wie diese Tabelle`,
-    parseInt(jahrTreffer[1]) === JAHR,
-    `app.html sagt ${jahrTreffer[1]}, diese Prüfung kennt nur ${JAHR}. ` +
-    `Entweder wurde app.html auf ein neues BMF-Schreiben gehoben und diese ` +
-    `Tabelle nicht — dann gehört sie aus dem Schreiben nachgezogen.`);
+// Das Jahr, dem die Tabelle BETRIEBE in app.html zugeordnet ist.
+//
+// Die Zuordnung steht seit dem 27.12.2026 in PAUSCHBETRAEGE. Ein Jahr mit
+// null bedeutet dort: das BMF-Schreiben steht noch aus. Gezaehlt werden
+// hier nur Jahre mit Werten — und BETRIEBE haengt an genau einem davon.
+const pbBlock = src.match(/const PAUSCHBETRAEGE\s*=\s*\{([\s\S]*?)\n\};/);
+p('PAUSCHBETRAEGE steht in app.html', !!pbBlock,
+  'heisst die Jahrestabelle noch so? Ohne sie prüft diese Datei nur noch Zahlen ohne Jahr.');
+if (pbBlock) {
+  const zeilen = [...pbBlock[1].matchAll(/^\s*(\d{4})\s*:\s*([^,\n]+)/gm)]
+    .map(m => [parseInt(m[1]), m[2].trim()]);
+  const mitWerten = zeilen.filter(([, v]) => v !== 'null');
+  const aufBETRIEBE = zeilen.filter(([, v]) => v === 'BETRIEBE').map(([j]) => j);
+
+  p('genau ein Jahr verweist auf BETRIEBE', aufBETRIEBE.length === 1,
+    `gefunden: ${aufBETRIEBE.join(', ') || 'keines'}. Diese Prüfung hält BETRIEBE ` +
+    `gegen das Schreiben für genau ein Jahr; bei mehreren Jahren mit eigenen ` +
+    `Werten muss sie jedes einzeln prüfen.`);
+
+  if (aufBETRIEBE.length === 1)
+    p(`BETRIEBE ist dem Jahr ${JAHR} zugeordnet — dasselbe Jahr wie diese Tabelle`,
+      aufBETRIEBE[0] === JAHR,
+      `app.html ordnet BETRIEBE dem Jahr ${aufBETRIEBE[0]} zu, diese Prüfung kennt ` +
+      `nur ${JAHR}. Entweder wurde app.html auf ein neues BMF-Schreiben gehoben und ` +
+      `diese Tabelle nicht — dann gehört sie aus dem Schreiben nachgezogen.`);
+
+  // Ein Jahr, fuer das noch kein Schreiben vorliegt, gehoert als null
+  // eingetragen und nicht weggelassen: nur dann kann die App den
+  // Unterschied zwischen "null Euro" und "noch nicht veroeffentlicht"
+  // ueberhaupt treffen.
+  p('kein Jahr steht auf 0 statt auf null',
+    !zeilen.some(([, v]) => v === '0' || v === '{}'),
+    'ein Jahr ohne Schreiben gehört auf null — 0 wäre ein Betrag und würde gerechnet');
+
+  console.log(`PAUSCHBETRAEGE: ${mitWerten.map(([j]) => j).join(', ') || '—'} mit Werten, ` +
+    `${zeilen.filter(([, v]) => v === 'null').map(([j]) => j).join(', ') || '—'} ausstehend`);
+}
 
 // BETRIEBE aus der Quelle holen und wirklich auswerten.
 const block = src.match(/const BETRIEBE = \{[\s\S]*?\n\};/);

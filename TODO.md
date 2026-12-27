@@ -17,10 +17,25 @@ Der Rest der Datei ist Chronik — hier steht, woran noch etwas hängt.
       Kartoffeln) sowie die Gaststätte, die nur kalte Speisen abgibt.
       `pruefung/pauschbetraege.mjs` hält App und öffentliche Seite
       dagegen.
-- [ ] **Beim BMF-Schreiben für 2027** (erscheint um den Jahreswechsel):
-      `WERTE_JAHR` hochzählen, alle drei Wertetabellen ersetzen,
-      `pruefung/pauschbetraege.mjs` aus dem neuen Schreiben nachziehen.
-      Bis dahin warnt die App ab dem 01.01.2027 selbst.
+- [ ] **Beim BMF-Schreiben für 2027** (am 27.12.2026 noch nicht
+      erschienen; das für 2026 kam am 23.12.2025): in `PAUSCHBETRAEGE`
+      das Jahr 2027 von `null` auf die neuen Werte setzen und
+      `pruefung/pauschbetraege.mjs` aus dem Schreiben selbst nachziehen —
+      nicht aus `app.html`. Bis dahin weist die App den Jahresbetrag ab
+      dem 01.01.2027 als „ausstehend" aus, erfasst aber weiter; die
+      Prüfungen lesen das Grenzjahr selbst aus `app.html`.
+
+**Sachbezugswerte**
+
+- [x] **2027 eingetragen** (2,43 € / 4,70 € / 4,70 €, 17. Verordnung zur
+      Änderung der SvEV, Bundesrat 16.10.2026). Bewertet wird seitdem
+      nach dem Datum des Eintrags, nicht nach dem heutigen Tag — ein im
+      Januar nachgetragenes Dezember-Essen behält 4,57 €.
+      `pruefung/sachbezugswerte.mjs` misst die Grenztage in beiden Modi.
+- [ ] **Beim Bundesratsbeschluss für 2028** (meist im Oktober 2027): das
+      Jahr in `SACHBEZUGSWERTE` ergänzen. Bis dahin lehnt die App ab dem
+      01.01.2028 die Erfassung von Mahlzeiten ab und sagt warum — sie
+      rechnet bewusst nicht mit den Werten des Vorjahres weiter.
 - [ ] Die Kacheln im Rechner auf `pauschbetraege.html` heißen „7 % USt
       (überwiegend Lebensmittel)" und „19 % USt (überwiegend Getränke)".
       Beim Getränkeeinzelhandel steht damit über den 123 € „überwiegend
